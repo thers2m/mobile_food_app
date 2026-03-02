@@ -1,0 +1,12 @@
+class Routes {
+  static const String initial = '/splash';
+  static const String onboarding = '/onboarding';
+  static const String register = '/register';
+  static const String verifyOtp = '/verify-otp';
+  static const String login = '/login';
+  static const String recipes = '/recipes';
+  static const String home = '/home';
+  static const String main = '/main';
+  static const String insert = '/insert';
+  static const String category = '/category';
+}
