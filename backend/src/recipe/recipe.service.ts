@@ -1,4 +1,8 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import {
+  Injectable,
+  NotFoundException,
+  // InternalServerErrorException,
+} from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model } from 'mongoose';
 import { Recipe } from './schema/recipe.schema';
@@ -135,17 +139,19 @@ export class RecipeService {
     const recipes = await this.recipeModel
       .find({ category: categoryId })
       .populate('category')
-      .populate({ path: 'userId', select: '-password -email -avatarUrl' })
-      .populate('reviews');
+      .populate({ path: 'userId', select: '-password -email -avatarUrl' });
 
-    if (!recipes.length) throw new NotFoundException('No recipes found');
+    if (!recipes.length) return [];
 
     const result = await Promise.all(
       recipes.map(async (recipe) => {
         const steps = await this.stepperModel
           .find({ recipeID: recipe._id })
           .sort({ createdAt: 1 });
-        return Object.assign(recipe.toObject(), { steps });
+        const reviews = await this.reviewModel
+          .find({ recipeId: recipe._id })
+          .sort({ createdAt: -1 });
+        return Object.assign(recipe.toObject(), { steps, reviews });
       }),
     );
 
@@ -166,34 +172,44 @@ export class RecipeService {
     const recipes = await this.recipeModel.aggregate([
       {
         $lookup: {
-          from: 'reviews', // Tên collection của Review
-          localField: '_id', // ID của Recipe
-          foreignField: 'recipeId', // Liên kết với recipeID trong Review
-          as: 'reviews', // Kết quả join sẽ lưu trong reviews
+          from: 'reviews',
+          localField: '_id',
+          foreignField: 'recipeId',
+          as: 'reviews',
         },
+      },
+      {
+        $addFields: {
+          averageRating: {
+            $cond: [
+              { $gt: [{ $size: '$reviews' }, 0] },
+              { $avg: '$reviews.rating' },
+              null,
+            ],
+          },
+        },
+      },
+      {
+        $match: {
+          averageRating: { $ne: null }, // chỉ lấy các món có review
+        },
+      },
+      {
+        $sort: { averageRating: -1 },
+      },
+      {
+        $limit: limit,
       },
       {
         $lookup: {
           from: 'users',
-          localField: 'userId', // Sửa: dùng trường userId từ recipe
+          localField: 'userId',
           foreignField: '_id',
           as: 'user',
         },
       },
       {
         $unwind: '$user',
-      },
-      {
-        $addFields: {
-          averageRating: { $avg: '$reviews.rating' }, // Tính trung bình điểm đánh giá
-          imageUrl: { $ifNull: ['$imageUrl', ''] },
-        },
-      },
-      {
-        $sort: { averageRating: -1 }, // Sắp xếp giảm dần theo điểm đánh giá
-      },
-      {
-        $limit: limit, // Giới hạn số lượng công thức trả về
       },
       {
         $project: {
@@ -204,15 +220,15 @@ export class RecipeService {
           reviews: 1,
           category: 1,
           view: 1,
+          createdAt: 1,
+          updatedAt: 1,
+          imageUrl: 1,
           user: {
             _id: '$user._id',
             name: '$user.name',
             email: '$user.email',
             avatarUrl: '$user.avatarUrl',
           },
-          createdAt: 1,
-          updatedAt: 1,
-          imageUrl: 1,
         },
       },
     ]);
@@ -297,5 +313,38 @@ export class RecipeService {
       }),
     );
     return result;
+  }
+  async searchRecipes(query: string): Promise<any> {
+    try {
+      const keywords = query.trim().split(/\s+/);
+      const regexConditions = keywords.flatMap((word) => {
+        const regex = new RegExp(this.escapeRegex(word), 'i');
+        return [
+          { name: { $regex: regex } },
+          { ingredients: { $regex: regex } },
+        ];
+      });
+
+      const recipes = await this.recipeModel
+        .find({ $or: regexConditions })
+        .populate('category')
+        .populate({ path: 'userId', select: '-password -email -avatarUrl' });
+
+      if (!recipes.length) {
+        throw new NotFoundException('Không tìm thấy món ăn nào phù hợp');
+      }
+
+      return {
+        message: 'Tìm kiếm thành công',
+        data: recipes,
+      };
+    } catch (error) {
+      console.error('Lỗi tìm kiếm:', error);
+      throw error;
+    }
+  }
+
+  private escapeRegex(text: string): string {
+    return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   }
 }

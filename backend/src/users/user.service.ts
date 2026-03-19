@@ -22,9 +22,11 @@ export class UserService {
   }
 
   async update(id: string, updateData: Partial<User>) {
-    const user = await this.userModel.findByIdAndUpdate(id, updateData, {
-      new: true,
-    });
+    const user = await this.userModel
+      .findByIdAndUpdate(id, updateData, {
+        new: true,
+      })
+      .select('-password');
     if (!user) throw new NotFoundException('Người dùng không tồn tại');
     return user;
   }
@@ -33,37 +35,85 @@ export class UserService {
     const topUsers = await this.recipeModel.aggregate([
       {
         $group: {
-          _id: '$userId', // Nhóm theo userId
-          recipeCount: { $sum: 1 }, // Đếm số lượng công thức
+          _id: '$userId',
+          recipeCount: { $sum: 1 }, 
         },
       },
       {
-        $sort: { recipeCount: -1 }, // Sắp xếp giảm dần theo số công thức
+        $sort: { recipeCount: -1 }, 
       },
       {
-        $limit: limit, // Lấy top N
+        $limit: limit, 
       },
       {
         $lookup: {
-          from: 'users', // Tên collection MongoDB
-          localField: '_id', // userId từ Recipe
-          foreignField: '_id', // _id từ User
+          from: 'users', 
+          localField: '_id', 
+          foreignField: '_id',
           as: 'userDetails',
         },
       },
       {
-        $unwind: '$userDetails',
+        $unwind: {
+          path: '$userDetails',
+          preserveNullAndEmptyArrays: true, 
+        }
       },
       {
         $project: {
           _id: 0,
           userId: '$_id',
           recipeCount: 1,
-          name: '$userDetails.name',
-          email: '$userDetails.email',
+          name: { $ifNull: ['$userDetails.name', null] },
+          email: { $ifNull: ['$userDetails.email', null] },
+          bio: { $ifNull: ['$userDetails.bio', null] },
+          avatarUrl:{ $ifNull: ['$userDetails.avatarUrl', null] },
         },
       },
     ]);
     return topUsers;
   }
+
+  async searchChefs(query: string): Promise<any> {
+    const regex = new RegExp(query, 'i');
+  
+    const users = await this.userModel.aggregate([
+      {
+        $match: {
+          $or: [
+            { name: { $regex: regex } },
+            { email: { $regex: regex } },
+          ],
+        },
+      },
+      {
+        $lookup: {
+          from: 'recipes',
+          localField: '_id',
+          foreignField: 'userId',
+          as: 'userRecipes',
+        },
+      },
+      {
+        $project: {
+          _id: 0,
+          userId: '$_id',
+          name: { $ifNull: ['$name', null] },
+          email: { $ifNull: ['$email', null] },
+          bio: { $ifNull: ['$bio', null] },
+          avatarUrl: { $ifNull: ['$avatarUrl', null] },
+          recipeCount: { $size: '$userRecipes' }, // = 0 nếu không có recipe
+        },
+      },
+    ]);
+    if (!users.length) {
+      throw new NotFoundException('Không tìm thấy đầu bếp phù hợp');
+    }
+    return {
+      message: 'Tìm kiếm thành công',
+      data: users,
+    };
+  }
+  
+
 }
